@@ -74,6 +74,10 @@ python3 Nomor.pyz
 
 Jalankan `python3 Nomor.pyz` tanpa argumen. Ketik nomor menu dan tekan Enter. Negara awal adalah Indonesia (`ID`). Untuk membaca nomor lokal negara lain, pilih `R`, lalu ketik kode dua huruf seperti `MY` atau `US`. Untuk nomor internasional, sertakan tanda `+` dan kode panggilan negara.
 
+Menu menyesuaikan lebar terminal. Setelah analisis, ketik nomor pilihan berikutnya atau tekan `M` maupun Enter untuk menampilkan kembali menu lengkap tanpa menghapus hasil. Pintasan `14`, `15`, dan `16` langsung menyimpan laporan dalam format yang dipilih.
+
+Untuk tampilan tanpa warna, jalankan `python3 Nomor.pyz --no-color`. Aplikasi juga menghormati variabel lingkungan `NO_COLOR`.
+
 ### Perintah langsung
 
 Jalankan dari folder yang berisi `Nomor.pyz`. Gunakan tanda kutip jika nomor mengandung spasi atau tanda kurung.

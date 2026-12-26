@@ -16,3 +16,17 @@ with TemporaryDirectory() as d:
     assert len(rows)==5 and rows[0]['E164']==rows[1]['E164'] and not rows[2]['Valid']
     assert len(list(csv.DictReader(Path(d,'batch.csv').open())))==5
     print('OK 16 menu')
+
+# Periksa tata letak dan navigasi tanpa menunggu pemuatan metadata wilayah.
+import os
+for cols in (36, 80):
+    menu = subprocess.check_output(
+        [sys.executable, str(app), "--no-color"],
+        input="09\nID\nM\n00\n", text=True,
+        env={**os.environ, "COLUMNS": str(cols)},
+    )
+    assert "\x1b" not in menu
+    assert menu.count("PHONE NUMBER ANALYZER") == 2
+    assert "1 hasil" in menu
+    assert ("NOMOR" in menu.split("DAFTAR & TEKS")[0].splitlines()[-1]) == (cols == 80)
+print("OK tata letak dan navigasi")

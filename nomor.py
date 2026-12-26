@@ -4,6 +4,9 @@ import csv
 import json
 import os
 import sys
+import shutil
+import textwrap
+from itertools import zip_longest
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -23,7 +26,7 @@ FIELDS = {3: ["Operator asal"], 4: "Negara Wilayah", 5: "Zona Waktu",
 
 
 def color(s, code=36):
-    if sys.stdout.isatty() and "NO_COLOR" not in os.environ:
+    if sys.stdout.isatty() and os.getenv("TERM") != "dumb" and "NO_COLOR" not in os.environ:
         return f"\033[1;{code}m{s}\033[0m"
     return s
 
@@ -60,6 +63,8 @@ def analyze(raw, region):
     if not row["Valid"]:
         row["Kesalahan"] = "Pola atau panjang nomor tidak valid"
         return row
+    if sys.stderr.isatty() and "phonenumbers.geocoder" not in sys.modules:
+        print("  Memuat metadata wilayah…", file=sys.stderr, flush=True)
     from phonenumbers import carrier, geocoder
     fmt = p.PhoneNumberFormat
     zones = [z for z in timezone.time_zones_for_number(n) if z != "Etc/Unknown"]
@@ -156,63 +161,173 @@ def export(rows, ext, name):
                 writer.writerow(safe)
         else:
             f.write("\n\n".join(map(report,rows))+"\n")
-    print("Tersimpan di", clean(path.absolute()))
+    note(f"✓  Tersimpan di {path.absolute()}", 32)
+
+
+def width():
+    return max(30, min(84, shutil.get_terminal_size().columns - 4))
+
+
+def note(message, code=None):
+    for line in textwrap.wrap(clean(message), width()):
+        print("  " + (color(line, code) if code else line))
+
+
+def rule():
+    print("  " + color("─" * width()))
+
+
+def prompt(label):
+    return input("  " + color(label.rstrip(" ›") + " › "))
+
+
+def menu(region, count):
+    size = width()
+    print()
+    rule()
+    print("  " + color("▰▰  PHONE NUMBER ANALYZER"))
+    note(f"Offline  ·  {region}  ·  Metadata {p.__version__}", 32)
+    rule()
+    groups = [
+        ("NOMOR", [1, 3, 4, 5, 6]),
+        ("DAFTAR & TEKS", [2, 7, 8, 12]),
+        ("REFERENSI", [9, 10, 11, 13]),
+        ("EKSPOR", [14, 15, 16]),
+    ]
+    columns = 2 if size >= 60 else 1
+    step = size // columns
+    for start in range(0, len(groups), columns):
+        block = groups[start:start + columns]
+        print()
+        print("  " + color("".join(title.ljust(step) for title, _ in block).rstrip(), 35))
+        for pair in zip_longest(*(ids for _, ids in block)):
+            cells = []
+            for i in pair:
+                if i:
+                    cells.append(color(f"{i:02}") + "  " + MENU[i-1].ljust(step-4))
+            print("  " + "".join(cells).rstrip())
+    print()
+    rule()
+    note(f"R  Ganti negara   ·   00  Keluar   ·   {count} hasil")
+    note("Validitas pola tidak memastikan SIM aktif.")
+
+
+def display(row):
+    if not sys.stdout.isatty():
+        print(report(row))
+        return
+    sections = {
+        "Format": ["Nasional", "Internasional", "E164", "RFC3966", "Ekstensi"],
+        "Jaringan & wilayah": ["Operator asal", "Negara", "Wilayah", "Zona", "Waktu"],
+        "Penomoran": ["Panggilan", "Trunk", "Area", "NDC", "Awalan"],
+    }
+    grouped = {key for keys in sections.values() for key in keys}
+    blocks = [("", [key for key in row if key not in grouped]), *sections.items()]
+    for title, keys in blocks:
+        present = [key for key in keys if key in row]
+        if not present:
+            continue
+        if title and len(row) > 8:
+            print("  " + color(title.upper(), 35))
+        for key in present:
+            value = row[key]
+            if key == "Valid":
+                note("✓  POLA VALID" if value else "!  POLA TIDAK VALID", 32 if value else 33)
+                continue
+            label = key.replace("_", " ").replace("E164", "E.164")
+            if isinstance(value, bool):
+                value = "Ya" if value else "Tidak"
+            if width() < 40:
+                note(label, 36)
+                note("· " + clean(value))
+            else:
+                lines = textwrap.wrap(clean(value), width()-20) or ["—"]
+                print("  " + color(f"{label:<20}") + lines[0])
+                for line in lines[1:]:
+                    print(" " * 22 + line)
+
+
+def results(choice, rows):
+    print()
+    rule()
+    note(f"{MENU[choice-1]}  ·  {len(rows)} hasil", 36)
+    if not rows:
+        note({7: "Tidak ditemukan nomor valid.", 8: "Tidak ada duplikat nomor valid."}
+             .get(choice, "File tidak berisi data."), 33)
+        return
+    if choice == 2:
+        valid = sum(r["Valid"] for r in rows)
+        note(f"Valid {valid}  | Tidak valid {len(rows)-valid}")
+        for row in rows[:10]:
+            ok = row["Valid"]
+            status = "✓" if ok else "!"
+            result = row.get("E164", row.get("Kesalahan"))
+            note(f"{status}  {row['Baris']:>3}  {row['Input']}  →  {result}", 32 if ok else 33)
+    else:
+        for row in rows[:10]:
+            print()
+            display(row)
+    if len(rows) > 10:
+        note("Pratinjau 10 hasil. Ekspor untuk melihat semuanya.")
+    if choice == 13:
+        note("Awalan memakai 4 digit pertama format nasional. Area dan NDC tanpa trunk.")
 
 
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description="Analisis nomor offline")
-    parser.add_argument("--region", default="ID",type=region_code)
-    parser.add_argument("nomor",nargs="*")
+    parser.add_argument("--region", default="ID", type=region_code)
+    parser.add_argument("nomor", nargs="*")
+    parser.add_argument("--no-color", action="store_true", help="Matikan warna terminal")
     args = parser.parse_args()
+    if args.no_color:
+        os.environ["NO_COLOR"] = "1"
     region = args.region
-    if sys.stderr.isatty():
-        print("Metadata wilayah dimuat saat analisis pertama. Tunggu beberapa detik.",file=sys.stderr)
     if args.nomor:
         for raw in args.nomor:
-            print(report(analyze(raw,region)),end="\n\n")
+            if sys.stdout.isatty():
+                rule()
+            display(analyze(raw, region))
+            print()
         return
     rows = []
+    full = True
     while True:
-        print(color(f"\n  PHONE NUMBER ANALYZER   /   {region}   /   OFFLINE"))
-        print("  Metadata",p.__version__," ·  Validitas pola saja  ·  Lokasi tidak dilacak")
-        for i in range(8):
-            print(color(f"  {i+1:02}"),f"{MENU[i]:<26}",color(f"{i+9:02}"),MENU[i+8])
-        print("  00 Keluar     R Ganti negara     Hasil terakhir",len(rows))
+        if full:
+            menu(region, len(rows))
+        else:
+            rule()
+            if rows:
+                note("Ekspor  14 JSON  15 CSV  16 TXT", 35)
+            note(f"{region}  M Menu  R Negara  00 Keluar")
+        full = False
         try:
-            cmd = input("  Pilih › ").strip().upper()
-            if cmd in ("00","0","Q"):
+            cmd = prompt("Pilih").strip().upper()
+            if cmd in ("00", "0", "Q"):
                 break
+            if cmd in ("M", ""):
+                full = True
+                continue
             if cmd == "R":
-                region = region_code(input("Kode negara › "))
+                region = region_code(prompt("Kode negara"))
                 rows = []
+                full = True
                 continue
             if cmd not in {str(i) for i in range(1,17)} | {f"{i:02}" for i in range(1,10)}:
-                print("Pilih 01–16, R atau 00.")
+                note("Pilih 01–16, M, R atau 00.", 33)
                 continue
             choice = int(cmd)
             if choice >= 14:
                 if not rows:
-                    print("Jalankan analisis terlebih dahulu.")
+                    note("Jalankan analisis terlebih dahulu.", 33)
                     continue
-                export(rows,("json","csv","txt")[choice-14],input("Nama file [otomatis] › ").strip())
+                export(rows, ("json","csv","txt")[choice-14], prompt("Nama file [otomatis]").strip())
                 continue
             rows = []
-            rows = run(choice,region)
-            print(color(f"\n  {MENU[choice-1]}  ·  {len(rows)} hasil",32))
-            if choice == 2:
-                print("  Valid",sum(r["Valid"] for r in rows)," | Tidak valid",sum(not r["Valid"] for r in rows))
-            for row in rows[:10]:
-                if choice == 2:
-                    print(clean(f"  {row['Baris']:>4}  {row['Input']}  →  {row.get('E164',row.get('Kesalahan'))}"))
-                else:
-                    print(report(row),"\n")
-            if len(rows)>10:
-                print("  Pratinjau 10 hasil. Ekspor untuk melihat semuanya.")
-            if choice == 13:
-                print("  Awalan = 4 digit pertama format nasional. Area dan NDC tanpa trunk.")
-        except (ValueError,OSError,p.NumberParseException) as e:
-            print(color(clean(e),33))
+            rows = run(choice, region, prompt)
+            results(choice, rows)
+        except (ValueError, OSError, p.NumberParseException) as exc:
+            note(f"!  {exc}", 33)
 
 
 if __name__ == "__main__":
